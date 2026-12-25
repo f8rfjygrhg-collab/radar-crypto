@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Radar Memecoins</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef0fb;--card:#fff;--ink:#171433;--mut:#625f80;--acc:#5b3df5;--up:#08784a;--down:#c22650;--mid:#8a5a00}
+@media(prefers-color-scheme:dark){:root{--bg:#141127;--card:#211d3b;--ink:#f1efff;--mut:#aaa6c9;--acc:#a593ff;--up:#4fe0a0;--down:#ff7696;--mid:#ffc857}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 ui-rounded,-apple-system,sans-serif;padding:env(safe-area-inset-top) 14px calc(30px + env(safe-area-inset-bottom))}
+main{max-width:640px;margin:auto}
+h1{font-size:28px;margin:18px 0 2px}p{margin:6px 0}small,.mut{color:var(--mut)}
+button,input,.btn{font:inherit;border:0;border-radius:12px;padding:11px 14px;background:var(--card);color:var(--ink)}
+input{width:100%;margin:8px 0;font-size:16px}
+nav{display:flex;gap:8px;margin:12px 0}nav button{flex:1}
+button.on,.btn{background:var(--acc);color:var(--bg);font-weight:700;text-decoration:none;display:inline-block}
+.row{background:var(--card);border-radius:14px;padding:12px;margin:8px 0;display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left}
+.r{text-align:right}.up{color:var(--up)}.down{color:var(--down)}.mid{color:var(--mid)}
+iframe{width:100%;height:420px;border:0;border-radius:14px;margin:10px 0}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+<h1>Radar Memecoins</h1>
+<small>Signaux automatiques, pas des conseils. Un memecoin peut tomber à zéro.</small>
+<nav><button id="t1" class="on">Coins</button><button id="t3">Nouveaux</button><button id="t2">Actus</button></nav>
+<div id="search"><input id="q" type="search" placeholder="Cherche un coin (pepe, bonk…) puis Entrée"></div>
+<div id="out"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const get=async u=>{const r=await fetch(u);if(!r.ok)throw Error(r.status);return r.json()};
+const DS='https://api.dexscreener.com';
+let coins=[],view=0;
+const pct=n=>n==null?'<span class="mut">n/a</span>':`<span class="${n>=0?'up':'down'}">${n>=0?'+':''}${(+n).toFixed(1)} %</span>`;
+const usd=n=>n==null?'n/a':Intl.NumberFormat('fr-FR',{notation:'compact',maximumFractionDigits:1}).format(n)+' $';
+
+function analyse(p){
+  const liq=p.liquidity?.usd||0,vol=p.volume?.h24||0,h1=p.priceChange?.h1||0,h24=p.priceChange?.h24||0;
+  const buys=p.txns?.h24?.buys||0,sells=p.txns?.h24?.sells||0;
+  const age=p.pairCreatedAt?(Date.now()-p.pairCreatedAt)/864e5:0;
+  const checks=[
+    [liq>=100000,'Liquidité suffisante (100 k$ ou plus)'],
+    [vol>=250000,'Gros volume sur 24 h'],
+    [age>=7,'Existe depuis au moins 7 jours'],
+    [buys>sells,'Plus d’achats que de ventes'],
+    [h1>0&&h24>0,'En hausse sur 1 h et 24 h'],
+    [h24<100,'Pas de flambée de plus de 100 % en 24 h']];
+  const n=checks.filter(c=>c[0]).length;
+  let s=n>=5?['Favorable','up']:n>=3?['Attendre','mid']:['Éviter','down'];
+  if(liq<30000)s=['Éviter','down'];
+  return {checks,n,s};
+}
+// garde la paire la plus liquide de chaque token
+function best(pairs){
+  const m={};
+  for(const p of pairs){const k=p.chainId+p.baseToken.address;if(!m[k]||(p.liquidity?.usd||0)>(m[k].liquidity?.usd||0))m[k]=p}
+  return Object.values(m);
+}
+function list(){
+  $('out').innerHTML=coins.length?coins.map((p,i)=>{const a=analyse(p);return `<button class="row" data-i="${i}"><span><b>${esc(p.baseToken.symbol)}</b> <small>${esc(p.chainId)}</small><br><small>Liq. ${usd(p.liquidity?.usd)}</small></span><span class="r">${esc(p.priceUsd)} $ ${pct(p.priceChange?.h24)}<br><b class="${a.s[1]}">Marché ${a.n}/6</b></span></button>`}).join(''):'<p>Aucun coin trouvé. Essaie un autre nom.</p>';
+}
+async function load(q,neuf){
+  $('out').innerHTML='<p>Chargement…</p>';
+  try{
+    let pairs=[];
+    if(q){pairs=(await get(DS+'/latest/dex/search?q='+encodeURIComponent(q))).pairs||[]}
+    else{
+      const boosts=await get(DS+(neuf?'/token-profiles/latest/v1':'/token-boosts/top/v1'));
+      const by={};boosts.forEach(b=>(by[b.chainId]??=[]).push(b.tokenAddress));
+      const res=await Promise.all(Object.entries(by).map(([c,a])=>get(`${DS}/tokens/v1/${c}/${a.slice(0,30).join(',')}`).catch(()=>[])));
+      const wanted=new Set(boosts.map(b=>b.tokenAddress));
+      pairs=res.flat().filter(p=>wanted.has(p.baseToken.address));
+    }
+    if(neuf)pairs=pairs.filter(p=>p.pairCreatedAt>Date.now()-7*864e5);
+    coins=best(pairs).filter(p=>!neuf||p.liquidity?.usd>=10000).sort((a,b)=>(b.volume?.h24||0)-(a.volume?.h24||0)).slice(0,25);
+    if(view!=1){list();if(!q)$('out').insertAdjacentHTML('afterbegin',neuf?'<small>Moins de 7 jours, liquidité d’au moins 10 k$. Risque très élevé.</small>':'<small>Coins mis en avant (promotion payée) sur DEX Screener.</small>')}
+  }catch(e){$('out').innerHTML='<p>Données indisponibles. Vérifie ta connexion et recharge la page.</p>'}
+}
+function buyUrl(p){
+  const a=encodeURIComponent(p.baseToken.address);
+  if(p.chainId=='solana')return 'https://jup.ag/swap/SOL-'+a;
+  if(p.chainId=='ethereum')return 'https://app.uniswap.org/swap?chain=mainnet&outputCurrency='+a;
+  if(p.chainId=='base')return 'https://app.uniswap.org/swap?chain=base&outputCurrency='+a;
+  if(p.chainId=='bsc')return 'https://pancakeswap.finance/swap?outputCurrency='+a;
+  return `https://dexscreener.com/${encodeURIComponent(p.chainId)}/${encodeURIComponent(p.pairAddress)}`;
+}
+function detail(p){
+  const a=analyse(p),c=p.priceChange||{};
+  $('search').hidden=true;
+  $('out').innerHTML=`<button id="back">Retour</button>
+  <h2>${esc(p.baseToken.name)} (${esc(p.baseToken.symbol)})</h2>
+  <p>${esc(p.priceUsd)} $ | 1 h ${pct(c.h1)} | 6 h ${pct(c.h6)} | 24 h ${pct(c.h24)}</p>
+  <iframe title="Graphique" src="https://dexscreener.com/${encodeURIComponent(p.chainId)}/${encodeURIComponent(p.pairAddress)}?embed=1&info=0&trades=0"></iframe>
+  <h3 id="sig" class="mid">Signal : vérification…</h3>
+  <div id="sec"><p>Contrôle anti-arnaque en cours…</p></div>
+  ${a.checks.map(x=>`<p>${x[0]?'✅':'❌'} ${x[1]}</p>`).join('')}
+  <p class="mut">Volume ${usd(p.volume?.h24)}, capitalisation ${usd(p.marketCap)}. Le contrôle automatique peut rater des arnaques.</p>
+  <p id="buy"><a class="btn" target="_blank" rel="noopener" href="${buyUrl(p)}">Acheter ${esc(p.baseToken.symbol)}</a></p>
+  <p><a target="_blank" rel="noopener" href="https://rugcheck.xyz/tokens/${encodeURIComponent(p.baseToken.address)}"${p.chainId=='solana'?'':' hidden'}>Vérifier sur RugCheck</a></p>`;
+  scrollTo(0,0);
+  securite(p,a);
+}
+// null = contrôle impossible, sinon liste de [grave, texte]
+async function controle(p){
+  const addr=p.baseToken.address;
+  if(p.chainId=='solana'){
+    const d=await get(`https://api.rugcheck.xyz/v1/tokens/${encodeURIComponent(addr)}/report/summary`);
+    if(!Array.isArray(d.risks))return null;
+    return d.risks.map(x=>[x.level=='danger',x.name]);
+  }
+  const id={ethereum:1,bsc:56,base:8453}[p.chainId];
+  if(!id)return null;
+  const d=await get(`https://api.gopluslabs.io/api/v1/token_security/${id}?contract_addresses=${encodeURIComponent(addr)}`);
+  const t=Object.values(d.result||{})[0];
+  if(!t||t.is_honeypot==null||!t.sell_tax)return null;
+  const l=[];
+  if(t.is_honeypot=='1')l.push([true,'Piège : revente impossible (honeypot)']);
+  if(t.cannot_sell_all=='1')l.push([true,'Impossible de tout revendre']);
+  if(+t.sell_tax>0.1||+t.buy_tax>0.1)l.push([true,'Taxe supérieure à 10 %']);
+  if(t.is_open_source=='0')l.push([true,'Code du contrat caché']);
+  if(t.transfer_pausable=='1')l.push([false,'Les transferts peuvent être bloqués']);
+  if(t.is_mintable=='1')l.push([false,'De nouveaux tokens peuvent être créés']);
+  return l;
+}
+async function securite(p,a){
+  const sig=$('sig'),sec=$('sec'),buy=$('buy');
+  let l=null;
+  try{l=await controle(p)}catch(e){}
+  let s=a.s,html;
+  if(!l){
+    if(s[1]=='up')s=['Attendre','mid'];
+    html='<p class="mid">⚠️ Sécurité non vérifiée : considère ce coin comme risqué.</p>';
+  }else{
+    const grave=l.some(x=>x[0]);
+    if(grave){s=['Éviter','down'];buy.innerHTML='<b class="down">Achat masqué : danger détecté.</b>'}
+    else if(l.length&&s[1]=='up')s=['Attendre','mid'];
+    html=l.length?l.map(x=>`<p class="${x[0]?'down':'mid'}">⚠️ ${esc(x[1])}</p>`).join(''):'<p class="up">Aucune alerte détectée (cela ne garantit rien).</p>';
+  }
+  sec.innerHTML=html;
+  sig.className=s[1];sig.textContent=`Signal : ${s[0]} (marché ${a.n}/6)`;
+}
+const MAJ=[['bitcoin','BTC',/bitcoin|\bbtc\b/i],['ethereum','ETH',/ethereum|\bether\b|\beth\b/i],['solana','SOL',/solana|\bsol\b/i],['ripple','XRP',/xrp|ripple/i],['dogecoin','DOGE',/doge/i],['shiba-inu','SHIB',/shiba|\bshib\b/i],['pepe','PEPE',/\bpepe\b/i],['binancecoin','BNB',/\bbnb\b|binance coin/i],['cardano','ADA',/cardano|\bada\b/i]];
+async function news(){
+  $('out').innerHTML='<p>Chargement des actus…</p>';
+  try{
+    const [feed,px]=await Promise.all([
+      get('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent('https://fr.cointelegraph.com/rss')),
+      get('https://api.coingecko.com/api/v3/simple/price?vs_currencies=usd&include_24hr_change=true&ids='+MAJ.map(m=>m[0])).catch(()=>({}))]);
+    if(view!=1)return;
+    $('out').innerHTML=feed.items.map(n=>{
+      const link=/^https:\/\//.test(n.link)?n.link:'#';
+      const tags=MAJ.filter(m=>m[2].test(n.title)).map(m=>{
+        const h=px[m[0]]?.usd_24h_change;
+        const s=h==null?'prix indisponible':h>15?'déjà monté fort, attendre':h>2?'en hausse, à surveiller':h<-2?'en baisse, attendre':'stable';
+        return `<p><b>${m[1]}</b> ${pct(h)} <small>${s}</small> <a target="_blank" rel="noopener" href="https://www.coingecko.com/fr/pi%C3%A8ces/${m[0]}">Voir</a></p>`}).join('');
+      return `<div class="row" style="display:block"><a target="_blank" rel="noopener" href="${esc(link)}">${esc(n.title)}</a><br><small>${esc(n.pubDate?.slice(0,10))}</small>${tags}</div>`}).join('');
+  }catch(e){$('out').innerHTML='<p>Actus indisponibles pour le moment. Réessaie dans une minute.</p>'}
+}
+function tab(v){view=v;['t1','t2','t3'].forEach((t,i)=>$(t).className=i==v?'on':'');$('search').hidden=v!=0;if(v==1)news();else load('',v==2)}
+$('t1').onclick=()=>tab(0);$('t2').onclick=()=>tab(1);$('t3').onclick=()=>tab(2);
+$('q').onkeydown=e=>{if(e.key=='Enter'){e.target.blur();load(e.target.value.trim())}};
+$('out').onclick=e=>{const r=e.target.closest('[data-i]');if(r)detail(coins[r.dataset.i]);if(e.target.id=='back'){$('search').hidden=view!=0;list()}};
+load();
+</script>
+</body>
+</html>
